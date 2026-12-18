@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "onshape-to-robot-cad-zero"
+version = "0.1.0"
+description = "Preserve Onshape revolute mate zeros and limits in URDF exports"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["onshape-to-robot==1.11.0", "numpy", "transforms3d", "python-dotenv"]
+
+[project.urls]
+Source = "https://github.com/eastlondoner/onshape-to-robot-cad-zero"
+Issues = "https://github.com/eastlondoner/onshape-to-robot-cad-zero/issues"
+
+[project.scripts]
+onshape-to-robot-cad-zero = "onshape_to_robot_cad_zero:main"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/README.md", "/pyproject.toml", "/LICENSE"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/onshape_to_robot_cad_zero"]
