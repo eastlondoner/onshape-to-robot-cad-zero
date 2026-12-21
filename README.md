@@ -27,10 +27,21 @@ For a custom pipeline, call `RestoreCADZero(builder).process(builder.robot)` onc
 ## Nested assemblies
 
 Point the configuration at the top-level assembly. Keep the `dof_` mates in
-their owning subassemblies. The exporter needs one connected tree. If several
-mates together hold a pair of components rigidly, the upstream `fix_` prefix
-on a mate between them can mark that rigid connection for export. Use it only
-when the parts should never move relative to one another.
+their owning subassemblies. The exporter needs one connected tree.
+
+When upstream produces multiple trees, the wrapper checks for rigid mounts
+before restoring joint zeros. It can attach a secondary root directly to a
+link of the first tree when a single pair of part occurrences blocks all
+three translations and all three rotations. It checks active planar, parallel
+and slider mates in a common coordinate system. Equal minimum and maximum
+translation limits count only if the solved position matches. For example,
+a slider perpendicular to a mating plane cannot slide through that plane.
+
+No mate names or extra settings are required for these mounts. The wrapper
+combines the parts and frames in the exported model and leaves Onshape
+unchanged. A mount with remaining motion, conflicting evidence, or an
+unsupported constraint fails export. Use an explicit fastened mate or the
+upstream `fix_` prefix only when the connection is known to be rigid.
 
 Each instance has its own solved pose. A pair of hands can share a part
 definition and mate IDs while opening by different amounts. The processor

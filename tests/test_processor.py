@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from onshape_to_robot.assembly import Assembly
+from onshape_to_robot.assembly import DOF, Assembly
 from onshape_to_robot.robot import Joint, Link, Part, Relation, Robot
 
 from onshape_to_robot_cad_zero import RestoreCADZero, StableURDF, corrected
@@ -98,13 +98,116 @@ def test_stale_mate_value():
         RestoreCADZero(builder).process(builder.robot)
 
 
-def test_disconnected_assembly_identifies_unattached_component():
+def mount_builder(*mates):
     builder = fixture_builder(True, False)
+    assembly = builder.assembly
+    assembly.root_nodes = [0, 2]
+    assembly.instance_body = {"arm": 1, "mount": 2}
+    hinge = builder.robot.joints[0]
+    dof = DOF(1, 0, "hinge", Joint.REVOLUTE, hinge.T_world_joint, hinge.limits)
+    dof.feature_id = "a"
+    assembly.dofs = [dof]
+    original = assembly.get_occurrence_transform
+    assembly.get_occurrence_transform = lambda path: (
+        hinge.T_world_joint if path == [2] else original(path)
+    )
+    assembly.get_mate_transform = lambda e: e.get("frame", np.eye(4))
+    assembly.feature_mating_two_occurrences = lambda: iter(mates)
     mount = Link("camera_mount")
     builder.robot.links.append(mount)
     builder.robot.base_links.append(mount)
+    return builder
+
+
+def mount_mate(kind, *, normal_y=False, limits=None, offset=0.0, reverse=False):
+    frame = np.eye(4)
+    if normal_y:
+        frame[:3, 1:3] = [[0, 0], [0, 1], [-1, 0]]
+    shifted = frame.copy()
+    shifted[0, 3] = offset
+    entities = [
+        {"matedOccurrence": [2], "frame": shifted},
+        {"matedOccurrence": [0], "frame": frame},
+    ]
+    return (
+        {
+            "mateType": kind,
+            "matedEntities": entities[::-1] if reverse else entities,
+            "mateLimits": limits or {},
+        },
+        "arm" if reverse else "mount",
+        "mount" if reverse else "arm",
+    )
+
+
+def test_disconnected_assembly_identifies_unattached_component():
+    builder = mount_builder()
     with pytest.raises(ValueError, match="camera_mount"):
         RestoreCADZero(builder).process(builder.robot)
+
+
+def test_plane_blocks_slider_and_mount_follows_moving_host():
+    builder = mount_builder(mount_mate("PLANAR"), mount_mate("SLIDER", reverse=True))
+    robot = builder.robot
+    mount = robot.base_links[1]
+    camera = robot.links[1].frames["tip"].copy()
+    mount.frames["camera"] = camera
+    mount.parts.append(Part("sensor", camera, 1, np.zeros(3), np.eye(3)))
+    RestoreCADZero(builder).process(robot)
+    assert len(robot.base_links) == 1 and mount not in robot.links
+    arm = robot.joints[0].child
+    np.testing.assert_allclose(arm.frames["camera"][:3, 3], [2, 2, 3])
+    (sensor,) = [p for p in arm.parts if p.name == "sensor"]
+    np.testing.assert_allclose(sensor.T_world_part[:3, 3], [2, 2, 3])
+
+
+def test_parallel_limit_locks_last_translation_and_preserves_child_joint():
+    builder = mount_builder(
+        mount_mate("PLANAR"),
+        mount_mate("PLANAR", normal_y=True),
+        mount_mate(
+            "PARALLEL", limits={"limitXMin": 0.003, "limitXMax": 0.003}, offset=0.003
+        ),
+    )
+    robot = builder.robot
+    child = Link("lens")
+    robot.links.append(child)
+    frame = robot.links[1].frames["tip"].copy()
+    joint = Joint("lens_mount", Joint.FIXED, robot.base_links[1], child, frame)
+    robot.joints.append(joint)
+    builder.assembly.dofs.append(DOF(2, 3, joint.name, Joint.FIXED, frame, None))
+    RestoreCADZero(builder).process(robot)
+    assert joint.parent is robot.joints[0].child
+    np.testing.assert_allclose(joint.T_world_joint[:3, 3], [2, 2, 3])
+
+
+@pytest.mark.parametrize(
+    "mates",
+    [
+        [mount_mate("PLANAR"), mount_mate("SLIDER", normal_y=True)],
+        [
+            mount_mate("PLANAR"),
+            mount_mate("PLANAR", normal_y=True),
+            mount_mate("PARALLEL", limits={"limitXMin": 0, "limitXMax": 1e-9}),
+        ],
+        [
+            mount_mate("PLANAR"),
+            mount_mate("PLANAR", normal_y=True),
+            mount_mate("PARALLEL", limits={"limitXMin": 0.003, "limitXMax": 0.003}),
+        ],
+        [
+            mount_mate(
+                "PLANAR",
+                limits={"limitXMin": 0, "limitXMax": 0, "limitYMin": 0, "limitYMax": 0},
+            )
+        ],
+    ],
+)
+def test_underdetermined_or_inconsistent_mount_is_rejected(mates):
+    builder = mount_builder(*mates)
+    with pytest.raises(ValueError, match="do not prove rigidity"):
+        RestoreCADZero(builder).process(builder.robot)
+    assert len(builder.robot.base_links) == 2
 
 
 def actuator_builder(first_child=True, inverted=False):

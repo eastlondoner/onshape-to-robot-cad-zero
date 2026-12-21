@@ -1,6 +1,7 @@
 """Restore Onshape mate coordinates before the standard export processors run."""
 
 import argparse
+import logging
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from onshape_to_robot.processor import Processor
 from onshape_to_robot.robot import Joint, Robot
 from onshape_to_robot.robot_builder import RobotBuilder
 from transforms3d.axangles import axangle2mat
+
+from onshape_to_robot_cad_zero.rigid import rigid_mounts
 
 
 def connector_sign(assembly, feature, first_child, inverted):
@@ -108,9 +111,6 @@ class RestoreCADZero(Processor):
         assembly = self.builder.assembly
         if robot is not self.builder.robot or robot.closures:
             raise ValueError("Expected one open kinematic tree from this builder")
-        if len(robot.base_links) != 1:
-            roots = [link.name for link in robot.base_links]
-            raise ValueError(f"Expected one connected tree, found base links {roots}")
         owners = {tuple(path): sub for path, sub, _ in assembly.subassembly_instances}
         owners[()] = assembly.assembly_data["rootAssembly"]
         features = {
@@ -145,12 +145,13 @@ class RestoreCADZero(Processor):
             raise ValueError(f"Expected bounded revolute joints: {sorted(missing)}")
         if len(dofs) != len(robot.joints) or len(dofs) != len(assembly.dofs):
             raise ValueError("Ambiguous joint mapping")
+        mounts = rigid_mounts(assembly, robot)
         changes = {robot.base_links[0]: np.eye(4)}
         updates = []
         positions = {}
         for j in robot.joints:
             d = dofs[j.name]
-            parent = changes[j.parent]
+            parent = changes[mounts.get(j.parent, j.parent)]
             frame = j.T_world_joint
             if j.joint_type == Joint.FIXED:
                 changes[j.child] = parent
@@ -190,7 +191,16 @@ class RestoreCADZero(Processor):
                 raise ValueError(f"{j.name}: require mate limits and local +Z axis")
             updates.append((j, (child if first_child else parent) @ frame, limits))
         _validate_relations(robot.joints, positions)
+        for root, host in mounts.items():
+            logging.getLogger(__name__).info(
+                "Rigid attachment: %s to %s", root.name, host.name
+            )
+            host.parts.extend(root.parts)
+            host.frames.update(root.frames)
+            robot.links.remove(root)
+            robot.base_links.remove(root)
         for joint, pose, limits in updates:
+            joint.parent = mounts.get(joint.parent, joint.parent)
             joint.T_world_joint = pose
             joint.limits = limits
         for link in robot.links:
